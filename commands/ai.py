@@ -1,11 +1,12 @@
 from typing import Dict
 
-from telegram import Update
+from telegram import Bot, Update
+from telegram.error import BadRequest
 from telegram.ext import CallbackContext
 
 from commands.decorators import command
 from commands.base import Command
-from utils import try_msg
+from utils import split_message, try_msg
 from ai.provider import ai_client
 from ai.base import GenAIMessage
 from ai.models import REPLY_MODEL, GB_MODEL, DESIGLIAR_MODEL
@@ -15,6 +16,33 @@ default_system_prompt = (
     "You are Ofisalitabot, "
     "a quirky and helpful assistant that always follows instructions"
 )
+
+
+def _send_ai_reply(
+    bot: Bot, chat_id: int, text: str, reply_to_message_id: int
+) -> None:
+    """
+    Sends an AI response split into Telegram-sized chunks, falling back to
+    plain text if Telegram rejects Markdown entity parsing for a chunk.
+    """
+    for chunk in split_message(text):
+        try:
+            try_msg(
+                bot,
+                chat_id=chat_id,
+                parse_mode="Markdown",
+                text=chunk,
+                reply_to_message_id=reply_to_message_id,
+            )
+        except BadRequest as e:
+            if "can't parse entities" not in str(e).lower():
+                raise
+            try_msg(
+                bot,
+                chat_id=chat_id,
+                text=chunk,
+                reply_to_message_id=reply_to_message_id,
+            )
 
 
 @command(member_exclusive=True)
@@ -59,10 +87,9 @@ def reply_fill(update: Update, context: CallbackContext, cmd: Command) -> None:
         **{"temperature": 0.6, **cmd.opts}
     )
 
-    try_msg(
+    _send_ai_reply(
         context.bot,
         chat_id=update.message.chat_id,
-        parse_mode="Markdown",
         text=response.message,
         reply_to_message_id=reply_message_id,
     )
@@ -100,10 +127,9 @@ def reply_ai(update: Update, context: CallbackContext, cmd: Command) -> None:
 
     response = client.generate(conversation, system=system, **{"temperature": 0.5, **cmd.opts})
 
-    try_msg(
+    _send_ai_reply(
         context.bot,
         chat_id=update.message.chat_id,
-        parse_mode="Markdown",
         text=response.message,
         reply_to_message_id=reply_message_id,
     )
@@ -161,10 +187,9 @@ def desigliar(update: Update, context: CallbackContext, cmd: Command) -> None:
         **{"temperature": 0.7, **cmd.opts}
     )
 
-    try_msg(
+    _send_ai_reply(
         context.bot,
         chat_id=update.message.chat_id,
-        parse_mode="Markdown",
         text=response.message,
         reply_to_message_id=reply_message_id,
     )

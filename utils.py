@@ -5,6 +5,7 @@ import tiktoken
 from string import ascii_lowercase, ascii_uppercase
 
 from telegram import Message, Update, Bot, TelegramError, constants as tg_constants
+from telegram.error import BadRequest
 from telegram.ext import CallbackContext
 
 import data
@@ -27,10 +28,21 @@ def _try_send(
     """
     chat_id = params["chat_id"]
     attempt = 1
+    ret = None
+    last_error = None
     while attempt <= attempts:
         try:
             ret = function(**params)
+        except BadRequest as e:
+            logger.error(
+                (
+                    f"[Attempt {attempt}/{attempts}] {error_message} {chat_id} "
+                    f"raised following error: {type(e).__name__}: {e}"
+                )
+            )
+            raise
         except TelegramError as e:
+            last_error = e
             logger.error(
                 (
                     f"[Attempt {attempt}/{attempts}] {error_message} {chat_id} "
@@ -48,6 +60,8 @@ def _try_send(
                 "Aborting message and raising exception."
             )
         )
+        if last_error is not None:
+            raise last_error
 
     return ret
 
@@ -101,26 +115,43 @@ def try_delete(bot: Bot, attempts: int = 2, **params) -> None:
     _try_send(bot, attempts, bot.delete_message, error_message, **params)
 
 
+def split_message(
+    text: str,
+    max_length: int = tg_constants.MAX_MESSAGE_LENGTH,
+    slice_str: str = "\n",
+) -> list[str]:
+    """
+    Breaks a text into chunks of at most max_length characters,
+    prioritizing slice_str boundaries.
+    """
+    if len(text) <= max_length:
+        return [text]
+
+    chunks = []
+    while len(text) > max_length:
+        slice_index = text.rfind(slice_str, 0, max_length + len(slice_str))
+        if slice_index <= 0 or not text[:slice_index].strip():
+            chunks.append(text[:max_length])
+            text = text[max_length:]
+        else:
+            chunks.append(text[:slice_index])
+            text = text[slice_index + len(slice_str) :]
+
+    if text.strip():
+        chunks.append(text)
+    return chunks
+
+
 def send_long_message(bot: Bot, **params) -> None:
     """
-    Recursively breaks long texts into multiple messages,
+    Breaks long texts into multiple messages,
     prioritizing newlines for slicing.
     """
     text = params.pop("text", "")
-
-    params_copy = params.copy()
     maxl = params.pop("max_length", tg_constants.MAX_MESSAGE_LENGTH)
     slice_str = params.pop("slice_str", "\n")
-    if len(text) > maxl:
-        slice_index = text.rfind(slice_str, 0, maxl)
-        if slice_index <= 0:
-            slice_index = maxl
-        sliced_text = text[:slice_index]
-        rest_text = text[slice_index + 1 :]
-        try_msg(bot, text=sliced_text, **params)
-        send_long_message(bot, text=rest_text, **params_copy)
-    else:
-        try_msg(bot, text=text, **params)
+    for chunk in split_message(text, max_length=maxl, slice_str=slice_str):
+        try_msg(bot, text=chunk, **params)
 
 
 def get_arg(update: Update) -> str:
